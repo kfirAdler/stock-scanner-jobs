@@ -1,0 +1,48 @@
+name: Discord commands
+
+on:
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: Private Discord command request ID
+        required: true
+        type: string
+
+permissions: {contents: read}
+concurrency:
+  group: discord-command-${{ inputs.request_id }}
+  cancel-in-progress: false
+
+jobs:
+  graph:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    environment: scanner-jobs
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: kfirAdler/stock-scanner
+          ref: bb409f08f799e8c981a902189f071e5cf51483e0
+          token: ${{ secrets.PRIVATE_SCANNER_READ_TOKEN }}
+          persist-credentials: false
+          path: .private-src
+          show-progress: false
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.12"}
+      - name: Install command dependencies quietly
+        working-directory: .private-src/services/scanner
+        run: |
+          if ! python -m pip install --disable-pip-version-check --quiet -r requirements.txt >"${RUNNER_TEMP}/pip.log" 2>&1; then
+            echo "Dependency installation failed; details withheld." >&2; exit 1
+          fi
+      - name: Generate private response
+        working-directory: .private-src/services/scanner
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          if ! python run_discord_command.py --request-id "${{ inputs.request_id }}" >"${RUNNER_TEMP}/discord-command.log" 2>&1; then
+            echo "Discord command failed; private output withheld." >&2; exit 1
+          fi
+          echo "Discord command completed."
+
