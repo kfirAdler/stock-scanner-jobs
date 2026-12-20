@@ -45,7 +45,7 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: |
           for attempt in 1 2 3; do
-            if python run_discord_command.py --request-id "${{ inputs.request_id }}" >"${RUNNER_TEMP}/discord-command.log" 2>&1; then
+            if timeout 110s python run_discord_command.py --request-id "${{ inputs.request_id }}" >"${RUNNER_TEMP}/discord-command.log" 2>&1; then
               break
             fi
             if [ "$attempt" = 3 ]; then
@@ -54,4 +54,63 @@ jobs:
             sleep $((attempt * 4))
           done
           echo "Discord command completed."
+      - name: Close failed Discord request
+        if: failure()
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          REQUEST_ID: ${{ inputs.request_id }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import re
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          base = os.environ["NEXT_PUBLIC_SUPABASE_URL"].rstrip("/")
+          key = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
+          request_id = os.environ["REQUEST_ID"]
+          if not re.fullmatch(r"[0-9a-f-]{36}", request_id):
+              raise SystemExit(0)
+          headers = {"apikey": key, "Authorization": f"Bearer {key}"}
+          select = "id,status,discord_application_id,interaction_token"
+          url = f"{base}/rest/v1/discord_command_requests?id=eq.{request_id}&select={select}"
+          try:
+              with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=15) as response:
+                  rows = json.load(response)
+              row = rows[0] if rows else None
+              if row and row.get("status") in {"queued", "running"} and row.get("interaction_token"):
+                  discord_url = (
+                      "https://discord.com/api/v10/webhooks/"
+                      f"{row['discord_application_id']}/{row['interaction_token']}/messages/@original"
+                  )
+                  body = json.dumps({
+                      "content": "הבקשה נכשלה או ארכה זמן רב מדי. אפשר לנסות שוב בעוד דקה.",
+                      "attachments": [], "allowed_mentions": {"parse": []},
+                  }).encode()
+                  discord_request = urllib.request.Request(
+                      discord_url, data=body, method="PATCH",
+                      headers={"Content-Type": "application/json"},
+                  )
+                  with urllib.request.urlopen(discord_request, timeout=15):
+                      pass
+                  update = json.dumps({
+                      "status": "failed", "interaction_token": None,
+                      "completed_at": __import__("datetime").datetime.now(
+                          __import__("datetime").timezone.utc
+                      ).isoformat(),
+                      "error": "workflow failed or timed out",
+                  }).encode()
+                  patch_headers = {**headers, "Content-Type": "application/json", "Prefer": "return=minimal"}
+                  with urllib.request.urlopen(urllib.request.Request(
+                      f"{base}/rest/v1/discord_command_requests?id=eq.{request_id}",
+                      data=update, method="PATCH", headers=patch_headers,
+                  ), timeout=15):
+                      pass
+          except Exception:
+              # Never expose interaction credentials or service errors in Actions logs.
+              print("Could not close failed Discord request; details withheld.")
+          PY
 
