@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: kfirAdler/stock-scanner
-          ref: 17b4de1ca9991b5aa6ea3c6f26cf02b95cbdee66
+          ref: 38e7a3570547679dd072871f273445fe9f79682c
           token: ${{ secrets.PRIVATE_SCANNER_READ_TOKEN }}
           persist-credentials: false
           path: .private-src
